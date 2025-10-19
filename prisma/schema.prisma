@@ -1,0 +1,337 @@
+// CoachOS - AI-Powered Coaching Platform
+// Phase 1: Core Coaching Platform (MVP)
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [vector]
+}
+
+// ============================================
+// AUTHENTICATION & USERS
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  password      String? // hashed, for email/password auth
+  role          UserRole  @default(COACH)
+
+  coach   Coach?
+  client  Client?
+  Account Account[]
+  Session Session[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("users")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  COACH
+  CLIENT
+}
+
+// NextAuth.js Models
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ============================================
+// COACHES (SERVICE PROVIDERS)
+// ============================================
+
+model Coach {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Public Profile
+  subdomain    String   @unique // coach-ahmed
+  bio          String?  @db.Text
+  specialties  String[] // ["fitness", "nutrition", "wellness"]
+  credentials  String[] // ["NASM-CPT", "Precision Nutrition"]
+  phone        String?
+  website      String?
+  location     String? // city, state
+
+  // Branding
+  brandColors Json? // {primary: "#...", secondary: "#...", accent: "#..."}
+  logo        String?
+  coverImage  String?
+  socialLinks Json? // {instagram: "...", facebook: "...", youtube: "..."}
+
+  // Subscription
+  subscription           SubscriptionTier @default(FREE)
+  stripeCustomerId       String?          @unique
+  stripeSubscriptionId   String?
+  subscriptionStatus     String? // active, canceled, past_due
+  subscriptionEndsAt     DateTime?
+  trialEndsAt            DateTime?
+
+  // Relations
+  clients  CoachClient[]
+  sessions TrainingSession[]
+  metrics  ClientMetric[]
+  photos   ProgressPhoto[]
+  insights AIInsight[]
+
+  // Settings
+  timezone           String  @default("America/New_York")
+  emailNotifications Boolean @default(true)
+  onboardingComplete Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([subdomain])
+  @@index([subscription])
+  @@map("coaches")
+}
+
+enum SubscriptionTier {
+  FREE // 5 clients max, basic tracking
+  PRO // Unlimited clients, AI insights, brand tools
+  ENTERPRISE // White-label, API, teams
+}
+
+// ============================================
+// CLIENTS (TRAINEES)
+// ============================================
+
+model Client {
+  id     String  @id @default(cuid())
+  userId String? @unique // Optional: only if they create account for portal
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  // Basic Info
+  email String
+  name  String
+  phone String?
+
+  // Relations
+  coaches  CoachClient[]
+  sessions TrainingSession[]
+  metrics  ClientMetric[]
+  photos   ProgressPhoto[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([email])
+  @@map("clients")
+}
+
+// Many-to-many: Clients can have multiple coaches, coaches have multiple clients
+model CoachClient {
+  id       String @id @default(cuid())
+  coachId  String
+  clientId String
+
+  coach  Coach  @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  // Client Profile (specific to this coach relationship)
+  demographics   Json? // {age: 30, gender: "female", height: 170, startWeight: 75}
+  goals          Json? // {type: "weightLoss", target: 65, timeline: "12 weeks"}
+  medicalHistory Json? // {injuries: [], conditions: [], medications: []}
+  notes          String?  @db.Text
+  tags           String[] // ["beginner", "vegan", "home-workout"]
+
+  status ClientStatus @default(ACTIVE)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([coachId, clientId])
+  @@index([coachId])
+  @@index([clientId])
+  @@index([status])
+  @@map("coach_clients")
+}
+
+enum ClientStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+// ============================================
+// TRACKING & PROGRESS
+// ============================================
+
+model TrainingSession {
+  id       String @id @default(cuid())
+  coachId  String
+  clientId String
+
+  coach  Coach  @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  date      DateTime
+  type      String // "strength", "cardio", "nutrition", "check-in"
+  duration  Int? // minutes
+  exercises Json? // [{name: "Squat", sets: 3, reps: 10, weight: 100, unit: "lbs"}, ...]
+  notes     String?  @db.Text
+  tags      String[] // ["upper-body", "high-intensity"]
+
+  // AI Embeddings for semantic search
+  // Using Unsupported type for now - will use pgvector extension
+  embedding String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([coachId, clientId, date])
+  @@index([date])
+  @@map("training_sessions")
+}
+
+model ClientMetric {
+  id       String @id @default(cuid())
+  coachId  String
+  clientId String
+
+  coach  Coach  @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  date DateTime
+
+  // Body Metrics
+  weight     Float? // kg or lbs
+  bodyFat    Float? // percentage
+  muscleMass Float? // kg or lbs
+
+  // Measurements (cm or inches)
+  measurements Json? // {chest: 95, waist: 80, hips: 100, leftArm: 35, rightArm: 35, leftThigh: 55, rightThigh: 55}
+
+  // Custom Metrics (1-10 scale or custom values)
+  custom Json? // {energy: 7, sleep: 8, stress: 4, adherence: 90}
+
+  // InBody Scan Data (if available)
+  inBodyData    Json? // full scan results
+  inBodyScanUrl String? // URL to PDF/image
+
+  notes String? @db.Text
+
+  createdAt DateTime @default(now())
+
+  @@index([clientId, date])
+  @@index([coachId, date])
+  @@map("client_metrics")
+}
+
+model ProgressPhoto {
+  id       String @id @default(cuid())
+  coachId  String
+  clientId String
+
+  coach  Coach  @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  url   String
+  date  DateTime
+  type  String // "front", "side", "back"
+  notes String?
+
+  createdAt DateTime @default(now())
+
+  @@index([clientId, date])
+  @@index([coachId])
+  @@map("progress_photos")
+}
+
+// ============================================
+// AI & INSIGHTS
+// ============================================
+
+model AIInsight {
+  id      String @id @default(cuid())
+  coachId String
+  coach   Coach  @relation(fields: [coachId], references: [id], onDelete: Cascade)
+
+  type        InsightType
+  title       String
+  description String      @db.Text
+  confidence  Float // 0.0 - 1.0
+  metadata    Json? // Supporting data, references, evidence
+
+  dismissed Boolean @default(false)
+
+  createdAt DateTime @default(now())
+
+  @@index([coachId, createdAt])
+  @@index([type])
+  @@map("ai_insights")
+}
+
+enum InsightType {
+  PATTERN // "Clients like X respond best to Y"
+  RECOMMENDATION // "Try increasing protein for this client"
+  PREDICTION // "Client likely to achieve goal in 8 weeks"
+  WARNING // "Client showing signs of burnout/overtraining"
+}
+
+// ============================================
+// PLATFORM ANALYTICS (Optional for MVP)
+// ============================================
+
+model AnalyticsEvent {
+  id String @id @default(cuid())
+
+  eventType String // "page_view", "client_added", "session_logged"
+  userId    String?
+  sessionId String
+  metadata  Json? // Event-specific data
+
+  timestamp DateTime @default(now())
+
+  @@index([eventType, timestamp])
+  @@index([userId])
+  @@map("analytics_events")
+}
